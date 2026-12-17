@@ -70,6 +70,7 @@ class ImageData:
 
     def __init__(self):
         self.imatges = {}       # uuid-> dades
+        self.versio = 0         # canvia cada cop que es modifiquen les dades
     def add_image(self, uuid, file):
         if not isinstance(uuid, str) or uuid == "" or not isinstance(file, str):
             print("ERROR: Imatge [{}] o arxiu [{}] no vàlids. No s'afegeix".format(uuid, file))
@@ -78,9 +79,11 @@ class ImageData:
         dades["file"] =path_relatiu(file)
         dades["dimensions"] = None
         self.imatges[uuid] = dades
+        self.versio += 1
 
     def remove_image(self, uuid):
         self.imatges.pop(uuid, None)
+        self.versio += 1
 
     def load_metadata(self, uuid):
         dades = self.imatges.get(uuid)
@@ -97,6 +100,7 @@ class ImageData:
             valor = meta.get(camp) if meta is not None else None
             dades[camp] = str(valor) if valor else "None"
         dades["dimensions"] = mida
+        self.versio += 1
 
     def _camp(self, uuid, camp):
         dades = self.imatges.get(uuid)

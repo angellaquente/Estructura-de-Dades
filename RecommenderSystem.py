@@ -31,8 +31,8 @@ ITERACIONS = 4          # iteracions de k-means
 MOSTRA_KMEANS = 3000    # imatges per entrenar els centroides
 N_PROBE = 4             # grups que es miren per cada imatge
 K_GUARDATS = 20         # veïns guardats per imatge al preprocess
-LLINDAR = 0.67          # similitud mínima per tenir aresta al graf
-N_CANDIDATS = 300       # candidats per extrem a la Fase 3
+LLINDAR = 0.65          # similitud mínima per tenir aresta al graf
+N_CANDIDATS = 150       # candidats per extrem a la Fase 3
 
 
 if hasattr(math, "sumprod"):
@@ -241,19 +241,26 @@ class RecommenderSystem:
     def _cami(self, a, b):
         """Dijkstra en el graf d'imatges (arestes amb similitud >= LLINDAR, cost 1 - sim).
 
-        Només es fan servir els candidats més semblants a l'origen, al destí o a tots dos."""
+        Només es fan servir candidats: els més semblants a l'origen, al destí o a tots dos."""
         vecs = self.vecs
+        tots = range(len(vecs))
         sa = list(map(dot, repeat(vecs[a]), vecs))
         sb = list(map(dot, repeat(vecs[b]), vecs))
         suma = list(map(float.__add__, sa, sb))
-        tots = range(len(vecs))
-        cand = set()
+        cand = {a, b}
         for s in (sa, sb, suma):
             cand.update(heapq.nlargest(N_CANDIDATS, tots, key=s.__getitem__))
-        cand.update((a, b))
-        cand = list(cand)
-        cvecs = [vecs[j] for j in cand]
+        cami = self._dijkstra(a, b, list(cand))
+        if cami is None:
+            # sense camí: la imatge més propera a tots dos fa de pont
+            suma[a] = suma[b] = -9.0
+            return [a, suma.index(max(suma)), b]
+        return cami
 
+    def _dijkstra(self, a, b, cand):
+        """Camí mínim de a a b dins dels candidats (None si no n'hi ha)."""
+        vecs = self.vecs
+        cvecs = [vecs[j] for j in cand]
         dist = {a: 0.0}
         anterior = {}
         fets = set()
@@ -274,9 +281,7 @@ class RecommenderSystem:
                         anterior[j] = u
                         heapq.heappush(cua, (nd, j))
         if b not in anterior:
-            # sense camí: la imatge més propera a tots dos fa de pont
-            suma[a] = suma[b] = -9.0
-            return [a, suma.index(max(suma)), b]
+            return None
         cami = [b]
         while cami[-1] != a:
             cami.append(anterior[cami[-1]])

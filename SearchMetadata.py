@@ -54,20 +54,60 @@ Notes:
     - Aquests mètodes NO retornen objectes Gallery, sinó llistes simples
 """
 
+from bisect import bisect_right
+
+SEP = "\x00"
+
+
 class SearchMetadata:
 
     def __init__(self, image_data=None):
         self.image_data = image_data
+        self.index = {}         # getter -> índex del camp
+
+    def _index(self, getter):
+        """Índex d'un camp: cada valor diferent amb els seus UUIDs, i tots els
+        valors units en un sol text. Es refà només si ImageData ha canviat."""
+        versio = getattr(self.image_data, "versio", None)
+        guardat = self.index.get(getter)
+        if guardat is not None and versio is not None and guardat[0] == versio:
+            return guardat
+        llegir = getattr(self.image_data, getter)
+        per_valor = {}          # valor -> llista d'UUIDs
+        for uuid in self.image_data.get_uuids():
+            valor = llegir(uuid)
+            if valor is not None:
+                per_valor.setdefault(str(valor), []).append(uuid)
+        valors = list(per_valor)
+        inicis = []             # posició on comença cada valor dins el text
+        pos = 0
+        for v in valors:
+            inicis.append(pos)
+            pos += len(v) + 1
+        text = SEP.join(valors)
+        segur = not any(SEP in v for v in valors)
+        guardat = (versio, valors, [per_valor[v] for v in valors], inicis, text, segur)
+        self.index[getter] = guardat
+        return guardat
 
     def _buscar(self, getter, sub):
         if self.image_data is None or sub is None:
             return []
         sub = str(sub)
+        _, valors, uuids, inicis, text, segur = self._index(getter)
+        if not valors:
+            return []
+        if SEP in sub or not segur:
+            return [u for v, us in zip(valors, uuids) if sub in v for u in us]
+        # es busca dins el text sencer i se salta al valor següent a cada coincidència
         res = []
-        for uuid in self.image_data.get_uuids():
-            valor = getattr(self.image_data, getter)(uuid)
-            if valor is not None and str(valor).find(sub) != -1:
-                res.append(uuid)
+        pos = text.find(sub)
+        while pos != -1:
+            i = bisect_right(inicis, pos) - 1
+            res.extend(uuids[i])
+            if i + 1 >= len(inicis):
+                break
+            pos = text.find(sub, inicis[i + 1])
         return res
 
     def prompt(self, sub):
