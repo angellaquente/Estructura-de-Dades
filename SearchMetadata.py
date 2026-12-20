@@ -127,12 +127,19 @@ class SearchMetadata:
         return guardat
 
     def prompt(self, sub):
-        # Una subcadena sense espais sempre cau dins d'una sola paraula del prompt,
-        # així que n'hi ha prou de buscar-la entre les paraules diferents (índex invertit).
+        # Una subcadena sense espais sempre cau dins d'una sola paraula del prompt.
+        # ImageData ja té indexades totes les subcadenes curtes de cada paraula.
+        trossos = getattr(self.image_data, "trossos", None)
+        if trossos is not None:
+            uuids = trossos.get(sub)
+            if uuids is not None:
+                return list(uuids)
         if (sub is None or getattr(self.image_data, "paraules", None) is None
                 or str(sub) == "" or any(c.isspace() for c in str(sub))):
             return self._buscar("get_prompt", sub)
         sub = str(sub)
+        if trossos is not None and len(sub) <= self.image_data.max_tros:
+            return []
         _, paraules, inicis, text, fetes = self._paraules()
         if sub in fetes:
             return list(fetes[sub])

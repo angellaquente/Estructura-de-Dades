@@ -16,6 +16,7 @@ Phases:
 - Phase 3: find_transition_prompts() - Find path connecting two images
 """
 
+import gc
 import heapq
 import json
 import math
@@ -35,6 +36,8 @@ K_GUARDATS = 20         # veïns guardats per imatge al preprocess
 LLINDAR = 0.70          # similitud mínima per tenir aresta al graf
 MARGE = 1e-3            # a prop del llindar es recalcula la similitud exacta
 BLOC = 500              # files que es calculen alhora al construir el graf
+N_FITES = 16            # imatges de referència (landmarks) per a l'A* de la Fase 3
+INF = float("inf")
 
 
 if hasattr(math, "sumprod"):
@@ -96,6 +99,10 @@ class RecommenderSystem:
         self.grups = []         # membres de cada grup
         self.prop = []          # grups més propers de cada imatge
         self.adj = []           # graf: per cada imatge, (veïns, similituds) amb sim >= LLINDAR
+        self.veinat = None      # graf per a la Fase 3: veïns de cada imatge
+        self.costos = None      # i el cost (1 - sim) de cada aresta
+        self.comp = None        # component connexa de cada imatge
+        self.fites = None       # distàncies de cada imatge a les fites
         self.prompts = None
 
     def preprocess(self):
@@ -124,7 +131,63 @@ class RecommenderSystem:
             sims = list(map(dot, repeat(vecs[i]), [vecs[j] for j in cand]))
             millors = heapq.nlargest(K_GUARDATS, range(len(cand)), key=sims.__getitem__)
             self.veins[self.noms[i]] = [self.noms[cand[m]] for m in millors]
+        self._prepara_cami()
         self._carrega_prompts()
+        # Les estructures del preprocess ja no canvien: es treuen del recol·lector
+        # de memòria perquè no les hagi de recórrer durant les consultes.
+        gc.collect()
+        gc.freeze()
+
+    def _prepara_cami(self):
+        """Prepara la Fase 3: llistes de veïns i costos, components i fites per a l'A*."""
+        n = len(self.adj)
+        self.veinat = [ids for ids, _ in self.adj]
+        self.costos = [array("d", map((1.0).__sub__, sims)) for _, sims in self.adj]
+        self.adj = []
+        veinat = self.veinat
+        # components connexes (si a i b no hi estan junts, no hi ha camí)
+        comp = [-1] * n
+        for s in range(n):
+            if comp[s] < 0:
+                comp[s] = s
+                pila = [s]
+                while pila:
+                    for j in veinat[pila.pop()]:
+                        if comp[j] < 0:
+                            comp[j] = s
+                            pila.append(j)
+        self.comp = comp
+        # fites (landmarks): cada nova fita és la imatge més llunyana de les anteriors.
+        # Per la desigualtat triangular, |d(f, b) - d(f, v)| <= d(v, b) per a qualsevol fita f,
+        # i això dona una estimació que mai sobrepassa la distància real (A* exacte).
+        graus = list(map(len, veinat))
+        minim = self._distancies(graus.index(max(graus)))
+        fites = []
+        for _ in range(N_FITES):
+            lluny = max(range(n), key=lambda v: minim[v] if minim[v] < INF else -1.0)
+            d = self._distancies(lluny)
+            minim = list(map(min, minim, d)) if fites else d
+            fites.append(d)
+        self.fites = [tuple(x if x < INF else 0.0 for x in col) for col in zip(*fites)]
+
+    def _distancies(self, s):
+        """Dijkstra des de s a tot el graf (INF on no s'arriba)."""
+        veinat, costos = self.veinat, self.costos
+        dist = [INF] * len(veinat)
+        dist[s] = 0.0
+        fet = bytearray(len(veinat))
+        cua = [(0.0, s)]
+        while cua:
+            d, u = heapq.heappop(cua)
+            if fet[u]:
+                continue
+            fet[u] = 1
+            for j, w in zip(veinat[u], costos[u]):
+                nd = d + w
+                if nd < dist[j]:
+                    dist[j] = nd
+                    heapq.heappush(cua, (nd, j))
+        return dist
 
     def _graf(self):
         """Graf de similitud complet (arestes amb sim >= LLINDAR) entre totes les imatges.
@@ -302,9 +365,10 @@ class RecommenderSystem:
 
     def _cami(self, a, b):
         """Camí mínim de a a b en el graf (arestes amb similitud >= LLINDAR, cost 1 - sim)."""
-        if not self.adj:
+        if self.veinat is None:
             self._graf()
-        cami = self._dijkstra(a, b)
+            self._prepara_cami()
+        cami = self._a_estrella(a, b)
         if cami is None:
             # sense camí: la imatge més propera a tots dos fa de pont
             vecs = self.vecs
@@ -314,51 +378,49 @@ class RecommenderSystem:
             return [a, suma.index(max(suma)), b]
         return cami
 
-    def _dijkstra(self, a, b):
-        """Dijkstra bidireccional sobre el graf precalculat (None si no hi ha camí).
+    def _a_estrella(self, a, b):
+        """A* de a a b amb l'estimació de les fites (None si no hi ha camí).
 
-        Una cerca surt de a i una altra de b (el graf és simètric) i s'atura
-        quan ja no es pot millorar el millor punt de trobada."""
-        adj = self.adj
-        dist = ({a: 0.0}, {b: 0.0})
-        anterior = ({}, {})
-        fets = (set(), set())
-        cues = ([(0.0, a)], [(0.0, b)])
-        millor = 2.0e9
-        trobada = None
-        while cues[0] and cues[1]:
-            if cues[0][0][0] + cues[1][0][0] >= millor:
-                break
-            c = 0 if cues[0][0][0] <= cues[1][0][0] else 1
-            d, u = heapq.heappop(cues[c])
-            if u in fets[c]:
-                continue
-            fets[c].add(u)
-            dc, ac, fc, cua = dist[c], anterior[c], fets[c], cues[c]
-            altra = dist[1 - c]
-            ids, sims = adj[u]
-            for j, s in zip(ids, sims):
-                if j in fc:
-                    continue
-                nd = d + 1.0 - s
-                if nd < dc.get(j, 2.0e9):
-                    dc[j] = nd
-                    ac[j] = u
-                    heapq.heappush(cua, (nd, j))
-                if j in altra and nd + altra[j] < millor:
-                    millor = nd + altra[j]
-                    trobada = (u, j) if c == 0 else (j, u)
-        if trobada is None:
+        És com Dijkstra però la cua s'ordena per distància recorreguda + estimació
+        del que falta, així que s'expandeixen molts menys nodes."""
+        if self.comp[a] != self.comp[b]:
             return None
-        # trobada = aresta (x, y): de a fins a x, i de y fins a b
-        x, y = trobada
-        cami = [x]
+        veinat, costos, fites = self.veinat, self.costos, self.fites
+        fb = fites[b]
+        estimacions = {}
+
+        def estima(v):
+            h = estimacions.get(v)
+            if h is None:
+                h = max(map(abs, map(float.__sub__, fb, fites[v])))
+                estimacions[v] = h
+            return h
+
+        n = len(veinat)
+        dist = [INF] * n
+        dist[a] = 0.0
+        anterior = [-1] * n
+        fet = bytearray(n)
+        cua = [(estima(a), 0.0, a)]
+        while cua:
+            _, d, u = heapq.heappop(cua)
+            if u == b:
+                break
+            if fet[u]:
+                continue
+            fet[u] = 1
+            for j, w in zip(veinat[u], costos[u]):
+                nd = d + w
+                if nd < dist[j]:
+                    dist[j] = nd
+                    anterior[j] = u
+                    heapq.heappush(cua, (nd + estima(j), nd, j))
+        if anterior[b] < 0:
+            return None
+        cami = [b]
         while cami[-1] != a:
-            cami.append(anterior[0][cami[-1]])
+            cami.append(anterior[cami[-1]])
         cami.reverse()
-        cami.append(y)
-        while cami[-1] != b:
-            cami.append(anterior[1][cami[-1]])
         return cami
 
     def _prompt(self, nom):
