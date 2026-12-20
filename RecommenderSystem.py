@@ -21,8 +21,9 @@ import json
 import math
 import os
 import random
+from array import array
 from datetime import datetime
-from itertools import repeat
+from itertools import compress, repeat
 from operator import mul
 
 # Paràmetres de l'índex (IVF) i del graf
@@ -32,7 +33,8 @@ MOSTRA_KMEANS = 3000    # imatges per entrenar els centroides
 N_PROBE = 4             # grups que es miren per cada imatge
 K_GUARDATS = 20         # veïns guardats per imatge al preprocess
 LLINDAR = 0.70          # similitud mínima per tenir aresta al graf
-N_CANDIDATS = 300       # candidats per extrem a la Fase 3
+MARGE = 1e-3            # a prop del llindar es recalcula la similitud exacta
+BLOC = 500              # files que es calculen alhora al construir el graf
 
 
 if hasattr(math, "sumprod"):
@@ -93,6 +95,7 @@ class RecommenderSystem:
         self.grup = []          # grup de cada imatge
         self.grups = []         # membres de cada grup
         self.prop = []          # grups més propers de cada imatge
+        self.adj = []           # graf: per cada imatge, (veïns, similituds) amb sim >= LLINDAR
         self.prompts = None
 
     def preprocess(self):
@@ -104,14 +107,73 @@ class RecommenderSystem:
         that will speed up similarity computations.
 
         """
-        self._kmeans()
+        self._graf()
         vecs = self.vecs
-        for i, v in enumerate(vecs):
+        kmeans_fet = False
+        for i, (ids, sims) in enumerate(self.adj):
+            if len(ids) >= K_GUARDATS:
+                # tots els veïns amb sim >= LLINDAR hi són: els millors són exactes
+                millors = heapq.nlargest(K_GUARDATS, range(len(ids)), key=sims.__getitem__)
+                self.veins[self.noms[i]] = [self.noms[ids[m]] for m in millors]
+                continue
+            # poques arestes: es busca amb l'índex IVF (k-means)
+            if not kmeans_fet:
+                self._kmeans()
+                kmeans_fet = True
             cand = [j for g in self.prop[i] for j in self.grups[g] if j != i]
-            sims = list(map(dot, repeat(v), [vecs[j] for j in cand]))
+            sims = list(map(dot, repeat(vecs[i]), [vecs[j] for j in cand]))
             millors = heapq.nlargest(K_GUARDATS, range(len(cand)), key=sims.__getitem__)
             self.veins[self.noms[i]] = [self.noms[cand[m]] for m in millors]
         self._carrega_prompts()
+
+    def _graf(self):
+        """Graf de similitud complet (arestes amb sim >= LLINDAR) entre totes les imatges.
+
+        Calcular els 50 milions de productes escalars un a un és massa lent, així que
+        es fan amb enters grans: els vectors es passen a enters de 16 bits i, per cada
+        dimensió, els valors de totes les imatges s'empaqueten en un sol enter (64 bits
+        per imatge). Multiplicar aquest enter per la component d'una imatge i sumar
+        per totes les dimensions dona, de cop, el producte escalar amb totes les altres.
+        Python fa aquestes operacions en C. Prop del llindar es recalcula en coma flotant."""
+        vecs = self.vecs
+        n = len(vecs)
+        dim = len(vecs[0])
+        m = max(max(map(abs, v)) for v in vecs) or 1.0
+        escala = 32767.0 / m
+        escala2 = escala * escala
+        q = [[round(x * escala) for x in v] for v in vecs]
+        desplac = 32768                     # perquè els valors empaquetats siguin positius
+        fons = 1 << 42                      # cap casella pot quedar negativa
+        columnes = [array("Q", [q[j][d] + desplac for j in range(n)]) for d in range(dim)]
+        sumes = [sum(fila) for fila in q]
+        ids = [array("i") for _ in range(n)]
+        sims = [array("d") for _ in range(n)]
+        for inici in range(0, n, BLOC):
+            mida = n - inici
+            paquets = [int.from_bytes(c[inici:].tobytes(), "little") for c in columnes]
+            uns = int.from_bytes(array("Q", [1]).tobytes() * mida, "little")
+            for i in range(inici, min(inici + BLOC, n)):
+                acc = fons * uns
+                for a, p in zip(q[i], paquets):
+                    acc += a * p
+                base = desplac * sumes[i] + fons
+                minim = math.ceil((LLINDAR - MARGE) * escala2) + base
+                fila = array("Q")
+                fila.frombytes(acc.to_bytes(8 * mida, "little"))
+                vi = vecs[i]
+                for j in compress(range(inici, n), map(minim.__le__, fila)):
+                    if j <= i:
+                        continue
+                    s = (fila[j - inici] - base) / escala2
+                    if s < LLINDAR + MARGE:
+                        s = dot(vi, vecs[j])
+                        if s < LLINDAR:
+                            continue
+                    ids[i].append(j)
+                    sims[i].append(s)
+                    ids[j].append(i)
+                    sims[j].append(s)
+        self.adj = list(zip(ids, sims))
 
     def _kmeans(self):
         """Agrupa els vectors amb k-means (índex IVF)."""
@@ -239,31 +301,25 @@ class RecommenderSystem:
         return [self._prompt(self.noms[i]) for i in cami]
 
     def _cami(self, a, b):
-        """Dijkstra en el graf d'imatges (arestes amb similitud >= LLINDAR, cost 1 - sim).
-
-        Només es fan servir candidats: els més semblants a l'origen, al destí o a tots dos."""
-        vecs = self.vecs
-        tots = range(len(vecs))
-        sa = list(map(dot, repeat(vecs[a]), vecs))
-        sb = list(map(dot, repeat(vecs[b]), vecs))
-        suma = list(map(float.__add__, sa, sb))
-        cand = {a, b}
-        for s in (sa, sb, suma):
-            cand.update(heapq.nlargest(N_CANDIDATS, tots, key=s.__getitem__))
-        cami = self._dijkstra(a, b, list(cand))
+        """Camí mínim de a a b en el graf (arestes amb similitud >= LLINDAR, cost 1 - sim)."""
+        if not self.adj:
+            self._graf()
+        cami = self._dijkstra(a, b)
         if cami is None:
             # sense camí: la imatge més propera a tots dos fa de pont
+            vecs = self.vecs
+            suma = list(map(float.__add__, map(dot, repeat(vecs[a]), vecs),
+                            map(dot, repeat(vecs[b]), vecs)))
             suma[a] = suma[b] = -9.0
             return [a, suma.index(max(suma)), b]
         return cami
 
-    def _dijkstra(self, a, b, cand):
-        """Camí mínim de a a b dins dels candidats (None si no n'hi ha).
+    def _dijkstra(self, a, b):
+        """Dijkstra bidireccional sobre el graf precalculat (None si no hi ha camí).
 
-        Dijkstra bidireccional: una cerca surt de a i una altra de b (el graf és
-        simètric) i s'atura quan ja no es pot millorar el millor punt de trobada."""
-        vecs = self.vecs
-        cvecs = [vecs[j] for j in cand]
+        Una cerca surt de a i una altra de b (el graf és simètric) i s'atura
+        quan ja no es pot millorar el millor punt de trobada."""
+        adj = self.adj
         dist = ({a: 0.0}, {b: 0.0})
         anterior = ({}, {})
         fets = (set(), set())
@@ -280,17 +336,18 @@ class RecommenderSystem:
             fets[c].add(u)
             dc, ac, fc, cua = dist[c], anterior[c], fets[c], cues[c]
             altra = dist[1 - c]
-            sims = list(map(dot, repeat(vecs[u]), cvecs))
-            for j, s in zip(cand, sims):
-                if s >= LLINDAR and j not in fc:
-                    nd = d + 1.0 - s
-                    if nd < dc.get(j, 2.0e9):
-                        dc[j] = nd
-                        ac[j] = u
-                        heapq.heappush(cua, (nd, j))
-                    if j in altra and nd + altra[j] < millor:
-                        millor = nd + altra[j]
-                        trobada = (u, j) if c == 0 else (j, u)
+            ids, sims = adj[u]
+            for j, s in zip(ids, sims):
+                if j in fc:
+                    continue
+                nd = d + 1.0 - s
+                if nd < dc.get(j, 2.0e9):
+                    dc[j] = nd
+                    ac[j] = u
+                    heapq.heappush(cua, (nd, j))
+                if j in altra and nd + altra[j] < millor:
+                    millor = nd + altra[j]
+                    trobada = (u, j) if c == 0 else (j, u)
         if trobada is None:
             return None
         # trobada = aresta (x, y): de a fins a x, i de y fins a b
