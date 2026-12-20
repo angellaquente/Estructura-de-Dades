@@ -66,56 +66,33 @@ from ImageID import path_relatiu
 CAMPS = ("Prompt", "Seed", "CFG_Scale", "Steps", "Sampler", "Model", "Generated", "Created_Date")
 
 
-MAX_TROS = 16           # llargada màxima de les subcadenes indexades
-
-
 class ImageData:
 
     def __init__(self):
-        self.imatges = {}       # uuid-> dades
-        self.versio = 0         # canvia cada cop que es modifiquen les dades
-        self.paraules = {}      # índex invertit: paraula del prompt -> uuids
-        self.trossos = {}       # trossos de paraula (fins a MAX_TROS lletres) -> uuids
-        self.max_tros = MAX_TROS
-        self._trossos_de = {}   # paraula -> els seus trossos (per no recalcular-los)
-
-    def _trossos_paraula(self, paraula):
-        """Totes les subcadenes d'una paraula de com a molt MAX_TROS caràcters."""
-        t = self._trossos_de.get(paraula)
-        if t is None:
-            n = len(paraula)
-            t = {paraula[i:j] for i in range(n) for j in range(i + 1, min(n, i + MAX_TROS) + 1)}
-            self._trossos_de[paraula] = t
-        return t
+        self.imatges = {}       # uuid -> dades
+        self.trossos = {}       # índex: subcadena d'alguna paraula dels prompts -> {uuid: None}
 
     def _indexa(self, uuid, afegir):
-        """Afegeix o treu el prompt d'una imatge dels índexs invertits.
+        """Afegeix o treu el prompt d'una imatge de l'índex de subcadenes.
 
-        Una cerca sense espais sempre cau dins d'una sola paraula del prompt, així
-        que n'hi ha prou de guardar les subcadenes de cada paraula (índex 'trossos');
-        les cerques més llargues fan servir l'índex de paraules."""
+        Una cerca sense espais sempre cau dins d'una sola paraula del prompt,
+        així que n'hi ha prou de guardar totes les subcadenes de cada paraula."""
         dades = self.imatges.get(uuid)
         prompt = dades["Prompt"] if dades else None
         if prompt is None:
             return
-        paraules = set(prompt.split())
-        trossos = set()
-        for paraula in paraules:
-            trossos |= self._trossos_paraula(paraula)
-        for index, claus in ((self.paraules, paraules), (self.trossos, trossos)):
-            for clau in claus:
-                if afegir:
-                    uuids = index.get(clau)
-                    if uuids is None:
-                        index[clau] = {uuid: None}
-                    else:
-                        uuids[uuid] = None
-                else:
-                    uuids = index.get(clau)
-                    if uuids is not None:
-                        uuids.pop(uuid, None)
-                        if not uuids:
-                            del index[clau]
+        trossos = {p[i:j] for p in set(prompt.split())
+                   for i in range(len(p)) for j in range(i + 1, len(p) + 1)}
+        # (es fa servir un diccionari com a conjunt ordenat: copiar-lo a llista és més ràpid)
+        for tros in trossos:
+            if afegir:
+                self.trossos.setdefault(tros, {})[uuid] = None
+            else:
+                uuids = self.trossos.get(tros)
+                if uuids is not None:
+                    uuids.pop(uuid, None)
+                    if not uuids:
+                        del self.trossos[tros]
 
     def add_image(self, uuid, file):
         if not isinstance(uuid, str) or uuid == "" or not isinstance(file, str):
@@ -126,12 +103,10 @@ class ImageData:
         dades["file"] =path_relatiu(file)
         dades["dimensions"] = None
         self.imatges[uuid] = dades
-        self.versio += 1
 
     def remove_image(self, uuid):
         self._indexa(uuid, False)
         self.imatges.pop(uuid, None)
-        self.versio += 1
 
     def load_metadata(self, uuid):
         dades = self.imatges.get(uuid)
@@ -150,7 +125,6 @@ class ImageData:
             dades[camp] = str(valor) if valor else "None"
         dades["dimensions"] = mida
         self._indexa(uuid, True)
-        self.versio += 1
 
     def _camp(self, uuid, camp):
         dades = self.imatges.get(uuid)
