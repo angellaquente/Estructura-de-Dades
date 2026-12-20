@@ -110,8 +110,44 @@ class SearchMetadata:
             pos = text.find(sub, inicis[i + 1])
         return res
 
+    def _paraules(self):
+        """Paraules de l'índex invertit d'ImageData unides en un sol text (separades per espais)."""
+        versio = self.image_data.versio
+        guardat = self.index.get("paraules")
+        if guardat is not None and guardat[0] == versio:
+            return guardat
+        paraules = list(self.image_data.paraules)
+        inicis = []
+        pos = 0
+        for p in paraules:
+            inicis.append(pos)
+            pos += len(p) + 1
+        guardat = (versio, paraules, inicis, " ".join(paraules), {})
+        self.index["paraules"] = guardat
+        return guardat
+
     def prompt(self, sub):
-        return self._buscar("get_prompt", sub)
+        # Una subcadena sense espais sempre cau dins d'una sola paraula del prompt,
+        # així que n'hi ha prou de buscar-la entre les paraules diferents (índex invertit).
+        if (sub is None or getattr(self.image_data, "paraules", None) is None
+                or str(sub) == "" or any(c.isspace() for c in str(sub))):
+            return self._buscar("get_prompt", sub)
+        sub = str(sub)
+        _, paraules, inicis, text, fetes = self._paraules()
+        if sub in fetes:
+            return list(fetes[sub])
+        index = self.image_data.paraules
+        res = set()
+        pos = text.find(sub)
+        while pos != -1:
+            i = bisect_right(inicis, pos) - 1
+            res.update(index[paraules[i]])
+            if i + 1 >= len(inicis):
+                break
+            pos = text.find(sub, inicis[i + 1])
+        res = list(res)
+        fetes[sub] = res
+        return list(res)
 
     def model(self, sub):
         return self._buscar("get_model", sub)

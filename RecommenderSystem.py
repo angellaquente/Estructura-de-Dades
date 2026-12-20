@@ -258,34 +258,51 @@ class RecommenderSystem:
         return cami
 
     def _dijkstra(self, a, b, cand):
-        """Camí mínim de a a b dins dels candidats (None si no n'hi ha)."""
+        """Camí mínim de a a b dins dels candidats (None si no n'hi ha).
+
+        Dijkstra bidireccional: una cerca surt de a i una altra de b (el graf és
+        simètric) i s'atura quan ja no es pot millorar el millor punt de trobada."""
         vecs = self.vecs
         cvecs = [vecs[j] for j in cand]
-        dist = {a: 0.0}
-        anterior = {}
-        fets = set()
-        cua = [(0.0, a)]
-        while cua:
-            d, u = heapq.heappop(cua)
-            if u in fets:
-                continue
-            if u == b:
+        dist = ({a: 0.0}, {b: 0.0})
+        anterior = ({}, {})
+        fets = (set(), set())
+        cues = ([(0.0, a)], [(0.0, b)])
+        millor = 2.0e9
+        trobada = None
+        while cues[0] and cues[1]:
+            if cues[0][0][0] + cues[1][0][0] >= millor:
                 break
-            fets.add(u)
+            c = 0 if cues[0][0][0] <= cues[1][0][0] else 1
+            d, u = heapq.heappop(cues[c])
+            if u in fets[c]:
+                continue
+            fets[c].add(u)
+            dc, ac, fc, cua = dist[c], anterior[c], fets[c], cues[c]
+            altra = dist[1 - c]
             sims = list(map(dot, repeat(vecs[u]), cvecs))
             for j, s in zip(cand, sims):
-                if s >= LLINDAR and j not in fets:
+                if s >= LLINDAR and j not in fc:
                     nd = d + 1.0 - s
-                    if nd < dist.get(j, 2.0e9):
-                        dist[j] = nd
-                        anterior[j] = u
+                    if nd < dc.get(j, 2.0e9):
+                        dc[j] = nd
+                        ac[j] = u
                         heapq.heappush(cua, (nd, j))
-        if b not in anterior:
+                    if j in altra and nd + altra[j] < millor:
+                        millor = nd + altra[j]
+                        trobada = (u, j) if c == 0 else (j, u)
+        if trobada is None:
             return None
-        cami = [b]
+        # trobada = aresta (x, y): de a fins a x, i de y fins a b
+        x, y = trobada
+        cami = [x]
         while cami[-1] != a:
-            cami.append(anterior[cami[-1]])
-        return cami[::-1]
+            cami.append(anterior[0][cami[-1]])
+        cami.reverse()
+        cami.append(y)
+        while cami[-1] != b:
+            cami.append(anterior[1][cami[-1]])
+        return cami
 
     def _prompt(self, nom):
         if self.prompts is None:

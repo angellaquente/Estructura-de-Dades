@@ -71,10 +71,29 @@ class ImageData:
     def __init__(self):
         self.imatges = {}       # uuid-> dades
         self.versio = 0         # canvia cada cop que es modifiquen les dades
+        self.paraules = {}      # índex invertit: paraula del prompt -> uuids
+
+    def _indexa(self, uuid, afegir):
+        """Afegeix o treu les paraules del prompt d'una imatge de l'índex invertit."""
+        dades = self.imatges.get(uuid)
+        prompt = dades["Prompt"] if dades else None
+        if prompt is None:
+            return
+        for paraula in set(prompt.split()):
+            if afegir:
+                self.paraules.setdefault(paraula, set()).add(uuid)
+            else:
+                uuids = self.paraules.get(paraula)
+                if uuids is not None:
+                    uuids.discard(uuid)
+                    if not uuids:
+                        del self.paraules[paraula]
+
     def add_image(self, uuid, file):
         if not isinstance(uuid, str) or uuid == "" or not isinstance(file, str):
             print("ERROR: Imatge [{}] o arxiu [{}] no vàlids. No s'afegeix".format(uuid, file))
             return
+        self._indexa(uuid, False)
         dades= {camp: None for camp in CAMPS}
         dades["file"] =path_relatiu(file)
         dades["dimensions"] = None
@@ -82,6 +101,7 @@ class ImageData:
         self.versio += 1
 
     def remove_image(self, uuid):
+        self._indexa(uuid, False)
         self.imatges.pop(uuid, None)
         self.versio += 1
 
@@ -96,10 +116,12 @@ class ImageData:
             self.remove_image(uuid)
             raise FileNotFoundError(path)
         meta, mida = llegir_png(path)
+        self._indexa(uuid, False)
         for camp in CAMPS:
             valor = meta.get(camp) if meta is not None else None
             dades[camp] = str(valor) if valor else "None"
         dades["dimensions"] = mida
+        self._indexa(uuid, True)
         self.versio += 1
 
     def _camp(self, uuid, camp):
