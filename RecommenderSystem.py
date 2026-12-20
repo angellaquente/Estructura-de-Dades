@@ -31,8 +31,8 @@ ITERACIONS = 4          # iteracions de k-means
 MOSTRA_KMEANS = 3000    # imatges per entrenar els centroides
 N_PROBE = 4             # grups que es miren per cada imatge
 K_GUARDATS = 20         # veïns guardats per imatge al preprocess
-LLINDAR = 0.65          # similitud mínima per tenir aresta al graf
-N_CANDIDATS = 150       # candidats per extrem a la Fase 3
+LLINDAR = 0.70          # similitud mínima per tenir aresta al graf
+N_CANDIDATS = 300       # candidats per extrem a la Fase 3
 
 
 if hasattr(math, "sumprod"):
